@@ -1,6 +1,7 @@
 # liquid-battery
 
-<kdb><img src="./assets/plugin_image.png"/></kdb>
+<kdb><img src="./assets/xfce_plugin_image.png"/></kdb>
+<kdb><img src="./assets/waybar_plugin_image.png"/></kdb>
 
 Animated battery indicator for the XFCE4 panel and Waybar. Draws a liquid wave that fills and sloshes based on charge level and state.
 
