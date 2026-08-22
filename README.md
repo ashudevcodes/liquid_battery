@@ -1,23 +1,32 @@
 # liquid-battery
 
-<kdb><img src="./assets/xfce_plugin_image.png"/></kdb>
-<kdb><img src="./assets/waybar_plugin_image.png"/></kdb>
+- [Xfce-panel](https://docs.xfce.org/xfce/xfce4-panel/start)
+  
+<kbd><img src="./assets/xfce_plugin_image.png"/></kbd>
 
-Animated battery indicator for the XFCE4 panel and Waybar. Draws a liquid wave that fills and sloshes based on charge level and state.
+
+
+- [Waybar](https://github.com/alexays/waybar)
+
+<kbd><img src="./assets/waybar_plugin_image.png"/></kbd>
+
+
+
+Animated battery indicator plugin for the XFCE panel and Waybar.
+liquid wave that fills alive based on charge level and state.
 
 ## Features
 
-- Smooth animated wave fill
+- Smooth animated wave
 - Color shifts by state: green (charging), red (≤10%), orange (≤20%), gray (normal)
 - Wave amplitude reacts to: charging progress, hover, battery drop, state change
-- Reads live data from UPower via D-Bus
+- Notify on State Changes
 
 ## Dependencies
 
 - GTK+ 3
 - GLib / GIO
 - libxfce4panel [if using xfce4-panel]
-- UPower (running on D-Bus system bus)
 
 ## Build & Install
 
@@ -41,6 +50,7 @@ Files land in:
 
 After install,
 if you are using xfce4-panel then go to xfce4-panel **Panel Preferences → Items →** then choos liquid-battery.
+
 else if you are in waybar go to you wayland config and add this
 ```
   "modules-right": [
@@ -51,10 +61,6 @@ else if you are in waybar go to you wayland config and add this
 	"module_path": "/home/<YOUR-USERNAME>/.local/lib/waybar/modules/libliquid-battery.so"
   }
 ```
-
-## Notes
-
-- Targets `/org/freedesktop/UPower/devices/DisplayDevice` — works on most single-battery laptops.
 
 ## TODO
 
