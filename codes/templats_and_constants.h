@@ -35,15 +35,16 @@
 
 #define LOW_BATTERY_PCT 15.0
 
-#define DEFAULT_CLICK_ACTION "gnome-power-statistics"
+#define DEFAULT_CLICK_ACTION "foot"
 
 typedef struct {
-  GDBusProxy *proxy;
+  char *proxy;
   double percentage;
   double display_pct;
   gboolean charging;
   gint64 time_to_empty;
   gint64 time_to_full;
+
 } BattEntry;
 
 typedef struct {
@@ -57,6 +58,7 @@ typedef struct {
   double ripple_strength;
   guint tick_id;
   gboolean low_notified;
+  gboolean full_notified;
   GtkWidget *area;
 
 #if defined(PLUGIN_IS_XFCE)

@@ -1,5 +1,6 @@
 #include "../templats_and_constants.h"
 #include "gtk/gtk.h"
+#include <libnotify/notify.h>
 
 void aggregate(Battery *b);
 void free_entry(gpointer p);
@@ -58,14 +59,14 @@ XFCE_PANEL_PLUGIN_REGISTER(construct)
 
 const size_t wbcffi_version = 2;
 
-void *wbcffi_init(const wbcffi_init_info *init_info,
-                  const wbcffi_config_entry *config_entries,
-                  size_t config_entries_len) {
-  for (size_t i = 0; i < config_entries_len; i++)
-    printf("  %s = %s\n", config_entries[i].key, config_entries[i].value);
+void *wbcffi_init(const wbcffi_init_info *init_info, const wbcffi_config_entry *config_entries, size_t config_entries_len) {
 
   Battery *b = malloc(sizeof(Battery));
   memset(b, 0, sizeof(Battery));
+
+  if (!notify_is_initted()){
+	notify_init("liquid-battery");
+  }
 
   b->waybar_module = init_info->obj;
   b->batteries = g_array_new(FALSE, TRUE, sizeof(BattEntry));
@@ -91,12 +92,10 @@ void *wbcffi_init(const wbcffi_init_info *init_info,
   gtk_widget_set_halign(GTK_WIDGET(b->container), GTK_ALIGN_CENTER);
   gtk_widget_set_valign(GTK_WIDGET(b->container), GTK_ALIGN_CENTER);
 
-  // gtk_widget_set_margin_end(GTK_WIDGET(b->container), 4);
-
   gtk_container_add(root, GTK_WIDGET(b->container));
 
   b->area = gtk_drawing_area_new();
-  gtk_widget_set_size_request(b->area, 44, 25);
+  gtk_widget_set_size_request(b->area, 42, 25);
   gtk_widget_add_events(b->area, GDK_ENTER_NOTIFY_MASK | GDK_BUTTON_PRESS_MASK);
   gtk_widget_set_has_tooltip(b->area, TRUE);
   gtk_container_add(GTK_CONTAINER(b->container), b->area);
@@ -106,10 +105,6 @@ void *wbcffi_init(const wbcffi_init_info *init_info,
   g_signal_connect(b->area, "button-press-event", G_CALLBACK(on_click), b);
 
   gtk_widget_show_all(GTK_WIDGET(root));
-
-  b->upower = g_dbus_proxy_new_for_bus_sync(
-      G_BUS_TYPE_SYSTEM, G_DBUS_PROXY_FLAGS_NONE, NULL, UPOWER_BUS, UPOWER_PATH,
-      UPOWER_IFACE, NULL, NULL);
 
   enumerate_devices(b);
   aggregate(b);
@@ -127,8 +122,8 @@ void wbcffi_deinit(void *instance) {
     g_source_remove(b->tick_id);
   if (b->batteries)
     g_array_free(b->batteries, TRUE);
-  if (b->upower)
-    g_object_unref(b->upower);
+  if (notify_is_initted())
+    notify_uninit();
   free(b->click_action);
   free(b);
 }

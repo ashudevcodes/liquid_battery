@@ -10,34 +10,28 @@ static void rounded_rect(cairo_t *cr, double w, double h, double r) {
   cairo_close_path(cr);
 }
 
-/* Lerp fill colour: gray(100%) → orange(20%) → red(0%), ignoring charging */
 static void set_fill_color(cairo_t *cr, gboolean charging, double pct) {
   if (charging) {
-    /* green, slightly dimmer when almost full */
     double v = 0.75 + 0.1 * (pct / 100.0);
-    cairo_set_source_rgb(cr, 0.2, v, 0.35);
+    cairo_set_source_rgb(cr, 0.2, v, 0.25);
     return;
   }
 
-  /* clamp 0..100 */
   double t = CLAMP(pct, 0.0, 100.0) / 100.0;
 
   double r, g, bl;
   if (t >= 0.20) {
-    /* gray(1.0) → gray(0.2): just desaturate smoothly */
-    double s = (t - 0.20) / 0.80; /* 0=20%, 1=100% */
+    double s = (t - 0.20) / 0.80;
     r = 0.52 + 0.10 * s;
     g = 0.52 + 0.10 * s;
     bl = 0.52 + 0.10 * s;
   } else if (t >= 0.10) {
-    /* orange → gray */
     double s = (t - 0.10) / 0.10;
-    r = 1.00 - (1.00 - 0.52) * s; /* 1.0 → 0.52 */
+    r = 1.00 - (1.00 - 0.52) * s;
     g = 0.60 - (0.60 - 0.52) * s;
     bl = 0.20 - (0.20 - 0.52) * s;
     bl = CLAMP(bl, 0.0, 1.0);
   } else {
-    /* red → orange */
     double s = t / 0.10;
     r = 1.00;
     g = 0.30 + 0.30 * s;
@@ -61,34 +55,34 @@ gboolean draw(GtkWidget *widget, cairo_t *cr, gpointer data) {
 
   double pad = 5;
 
-  double x = 6;
+  double x = 3;
   double y = 5;
 
   double corner_in = batt_h * CORNER_INNER_RATIO;
   double corner_out = batt_h * CORNER_OUTER_RATIO;
 
   cairo_set_line_width(cr, LINE_WIDTH);
-  cairo_set_source_rgb(cr, 0.62, 0.62, 0.62);
 
-  /* batt_h = height * 0.70;
-  batt_w = height * 1.1; */
+  if (b->charging){
+	cairo_set_source_rgb(cr, 0.2, 0.85, 0.25);
+  } else{
+	cairo_set_source_rgb(cr, 0.62, 0.62, 0.62);
+  }
 
-  /* Inner fill */
+
   double inner_w = batt_w - pad * 2;
   double inner_h = batt_h - pad * 2;
-  double fill_h = inner_h * (b->display_pct / 100.0);
+  double fill_h = inner_h * (b->percentage / 100.0);
 
-  /* Outer outline */
-  /* cairo_save(cr);
+  cairo_save(cr);
   cairo_translate(cr, x, y);
   rounded_rect(cr, inner_w, inner_h, corner_out);
   cairo_stroke(cr);
-  cairo_restore(cr); */
+  cairo_restore(cr);
 
-  /* Nub */
-  /* cairo_set_source_rgb(cr, 1, 1, 1);
+  cairo_set_source_rgb(cr, 1, 1, 1);
   cairo_rectangle(cr, inner_w + 7, inner_h - 5, nub_w, nub_h);
-  cairo_fill(cr); */
+  cairo_fill(cr);
 
   if (fill_h <= 0.0)
     return TRUE;
@@ -100,11 +94,11 @@ gboolean draw(GtkWidget *widget, cairo_t *cr, gpointer data) {
 
   set_fill_color(cr, b->charging, b->percentage);
 
-  /* Wave */
-  double wave_amp = 0.0;
   // b->percentage = 100;
-  if (b->charging && b->percentage < 100.0)
-    wave_amp = 2.0 * (1.0 - b->percentage / 100.0);
+  double wave_amp = 0.0;
+  if (b->charging && b->percentage < 100.0){
+	wave_amp = 2.0 * (1.0 - b->percentage / 100.0);
+  }
   wave_amp += b->interaction_force * 2.0;
   wave_amp += b->ripple_strength * 2.0;
 

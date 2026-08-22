@@ -1,8 +1,11 @@
 #include "../templats_and_constants.h"
 
-gboolean get_double(GDBusProxy *proxy, const char *name, double *out);
-gboolean get_uint(GDBusProxy *proxy, const char *name, guint *out);
-gboolean get_int64(GDBusProxy *proxy, const char *name, gint64 *out);
+#include <libnotify/notify.h>
+
+gboolean get_double(char *proxy, const char *name, double *out);
+gboolean get_uint(char *proxy, const char *name, guint *out);
+gboolean get_int64(char *proxy, const char *name, gint64 *out);
+gboolean read_property( const char *base, const char *name, char *buf, size_t sz);
 
 void aggregate(Battery *b) {
   if (b->batteries->len == 0)
@@ -63,29 +66,153 @@ void update_tooltip(Battery *b) {
   g_string_free(tip, TRUE);
 }
 
-gboolean tick(gpointer data) {
-  Battery *b = data;
-
-  gboolean charging_anim = b->charging && b->percentage < 100.0;
-  gboolean forces = b->interaction_force > 0.01 || b->ripple_strength > 0.01;
-  gboolean level_drift = fabs(b->display_pct - b->percentage) > 0.1;
-
-  if (!charging_anim && !forces && !level_drift)
-    return G_SOURCE_CONTINUE;
-
-  b->phase += WAVE_PHASE_STEP;
-  b->interaction_force *= 0.90;
-  b->ripple_strength *= 0.92;
-  b->display_pct += (b->percentage - b->display_pct) * 0.08;
-
-  gtk_widget_queue_draw(b->area);
-  return G_SOURCE_CONTINUE;
-}
-
 gboolean on_enter(GtkWidget *w, GdkEventCrossing *e, gpointer data) {
   Battery *b = data;
   b->interaction_force = MIN(b->interaction_force + 1, FORCE_MAX);
   return FALSE;
+}
+
+static NotifyNotification *battery_notification = NULL;
+
+static void notify_battery( const char *title, const char *body, NotifyUrgency urgency) {
+    if (battery_notification) {
+        notify_notification_update( battery_notification, title, body, NULL);
+    } else {
+        battery_notification = notify_notification_new( title, body, NULL);
+    }
+
+    notify_notification_set_urgency( battery_notification, urgency);
+
+    notify_notification_show( battery_notification, NULL);
+}
+
+static void notify_state_change( gboolean charging) {
+    if (charging) {
+        notify_battery( "Battery", "󱐋 Charging", NOTIFY_URGENCY_NORMAL);
+
+    } else {
+        notify_battery( "Battery", "󰁹 Discharging", NOTIFY_URGENCY_NORMAL);
+
+    }
+}
+
+static void notify_low_battery( double pct) {
+    char msg[64];
+
+    snprintf( msg, sizeof(msg), "󰂃 %.0f%% remaining", pct);
+
+    notify_battery( "Low Battery", msg, NOTIFY_URGENCY_CRITICAL);
+}
+
+static void notify_full_battery(void) {
+    notify_battery( "Battery Full", "󰁹 100%", NOTIFY_URGENCY_NORMAL);
+}
+
+static void update_entry(Battery *b, BattEntry *e) {
+  double pct;
+
+  if (get_double(e->proxy, "capacity", &pct)) {
+    if (pct < e->percentage)
+      b->ripple_strength += 0.6;
+
+    e->percentage = pct;
+  }
+
+  guint state;
+
+  if ( get_uint( e->proxy, "status", &state)) {
+
+	char status[64];
+
+	if ( read_property( e->proxy, "status", status, sizeof(status))) {
+
+	  gboolean charging = g_strcmp0( status, "Charging") == 0 ||
+		g_strcmp0( status, "Full") == 0;
+
+	  if ( charging != e->charging) {
+		notify_state_change( charging);
+
+		e->charging = charging;
+
+		b->ripple_strength += 1.2;
+	  }
+	}
+  }
+
+  if ( e->percentage <= LOW_BATTERY_PCT && !e->charging && !b->low_notified) {
+
+	notify_low_battery( e->percentage);
+
+	b->low_notified = TRUE;
+
+  } else if ( e->percentage > LOW_BATTERY_PCT) {
+
+	b->low_notified = FALSE;
+  }
+
+  if ( e->percentage >= 100.0 && e->charging && !b->full_notified) {
+
+	notify_full_battery();
+
+	b->full_notified = TRUE;
+
+  } else if ( e->percentage < 99.0) {
+	b->full_notified = FALSE;
+  }
+
+  gint64 t;
+
+  if (get_int64(e->proxy, "TimeToEmpty", &t))
+    e->time_to_empty = t;
+
+  if (get_int64(e->proxy, "TimeToFull", &t))
+    e->time_to_full = t;
+}
+
+gboolean tick( gpointer data) {
+  Battery *b = data;
+
+  static gint frame = 0;
+
+  frame++;
+
+  if ( frame >= 150) {
+
+    frame = 0;
+
+    for ( guint i = 0; i < b->batteries->len; i++) {
+
+      BattEntry *e = &g_array_index( b->batteries, BattEntry, i);
+
+      update_entry( b, e);
+	}
+
+    aggregate(b);
+
+    update_tooltip(b);
+  }
+
+  gboolean charging_anim = b->charging && b->percentage < 100.0;
+
+  gboolean forces = b->interaction_force > 0.01 || b->ripple_strength > 0.01;
+
+  gboolean level_drift = fabs( b->display_pct - b->percentage) > 0.1;
+
+  if ( !charging_anim && !forces && !level_drift)
+    return G_SOURCE_CONTINUE;
+
+  b->phase += WAVE_PHASE_STEP;
+
+  b->interaction_force *= 0.90;
+
+  b->ripple_strength *= 0.92;
+
+  b->display_pct += (b->percentage - b->display_pct) * 0.08;
+
+  gtk_widget_queue_draw( b->area);
+
+  return G_SOURCE_CONTINUE;
+
 }
 
 gboolean on_click(GtkWidget *w, GdkEventButton *e, gpointer data) {
@@ -97,109 +224,66 @@ gboolean on_click(GtkWidget *w, GdkEventButton *e, gpointer data) {
   return FALSE;
 }
 
-static void update_entry(Battery *b, BattEntry *e) {
-  double pct;
-  if (get_double(e->proxy, "Percentage", &pct)) {
-    if (pct < e->percentage)
-      b->ripple_strength += 0.6;
-    e->percentage = pct;
-  }
-
-  guint state;
-  if (get_uint(e->proxy, "State", &state)) {
-    gboolean charging =
-        (state == UPOWER_STATE_CHARGING || state == UPOWER_STATE_FULL);
-    if (charging != e->charging) {
-      e->charging = charging;
-      b->ripple_strength += 1.2;
-    }
-  }
-
-  gint64 t;
-  if (get_int64(e->proxy, "TimeToEmpty", &t))
-    e->time_to_empty = t;
-  if (get_int64(e->proxy, "TimeToFull", &t))
-    e->time_to_full = t;
-}
-
-static void on_entry_props_changed(GDBusProxy *proxy, GVariant *changed,
-                                   const gchar *const *inv, gpointer data) {
-  Battery *b = data;
-  /* find which entry owns this proxy */
-  for (guint i = 0; i < b->batteries->len; i++) {
-    BattEntry *e = &g_array_index(b->batteries, BattEntry, i);
-    if (e->proxy == proxy) {
-      update_entry(b, e);
-      break;
-    }
-  }
-  aggregate(b);
-  update_tooltip(b);
-}
-
-static void add_device(Battery *b, const gchar *path) {
-  GError *err = NULL;
-  GDBusProxy *proxy = g_dbus_proxy_new_for_bus_sync(
-      G_BUS_TYPE_SYSTEM, G_DBUS_PROXY_FLAGS_NONE, NULL, UPOWER_BUS, path,
-      UPOWER_DEV_IFACE, NULL, &err);
-
-  if (!proxy) {
-    g_warning("battery-plugin: proxy for %s: %s", path, err->message);
-    g_error_free(err);
-    return;
-  }
-
-  /* Only real batteries (Type == 2) */
-  GVariant *type_v = g_dbus_proxy_get_cached_property(proxy, "Type");
-  if (type_v) {
-    guint type = g_variant_get_uint32(type_v);
-    g_variant_unref(type_v);
-    if (type != 2) { /* 2 = Battery */
-      g_object_unref(proxy);
-      return;
-    }
-  }
-
+static void add_device( Battery *b, const gchar *path) {
   BattEntry e = {0};
-  e.proxy = proxy;
 
-  g_array_append_val(b->batteries, e);
-  BattEntry *ep =
-      &g_array_index(b->batteries, BattEntry, b->batteries->len - 1);
-  update_entry(b, ep);
+  e.proxy = g_strdup(path);
 
-  g_signal_connect(proxy, "g-properties-changed",
-                   G_CALLBACK(on_entry_props_changed), b);
+  g_array_append_val( b->batteries, e);
+
+  BattEntry *ep = &g_array_index(
+	  b->batteries, BattEntry,
+	  b->batteries->len - 1
+	  );
+
+  update_entry( b, ep);
 }
 
-void enumerate_devices(Battery *b) {
-  if (!b->upower)
-    return;
+void enumerate_devices( Battery *b) {
+  GDir *dir = g_dir_open( "/sys/class/power_supply", 0, NULL);
 
-  GVariant *result =
-      g_dbus_proxy_call_sync(b->upower, "EnumerateDevices", NULL,
-                             G_DBUS_CALL_FLAGS_NONE, -1, NULL, NULL);
+  if (!dir) return;
 
-  if (!result)
-    return;
+  const gchar *name;
 
-  GVariant *paths_v;
-  g_variant_get(result, "(@ao)", &paths_v);
-  gsize n = g_variant_n_children(paths_v);
+  while ( (name = g_dir_read_name( dir))) {
 
-  for (gsize i = 0; i < n; i++) {
-    const gchar *path;
-    g_variant_get_child(paths_v, i, "&o", &path);
-    add_device(b, path);
+    char type_path[512];
+    char type[64];
+
+    snprintf( type_path, sizeof(type_path),
+        "/sys/class/power_supply/%s/type",
+        name
+    );
+
+    FILE *f = fopen( type_path, "r");
+
+    if (!f)
+      continue;
+
+    if (!fgets( type, sizeof(type), f)) {
+
+      fclose(f);
+
+      continue;
+    }
+
+    fclose(f);
+
+    type[ strcspn( type, "\n") ] = 0;
+
+    if ( g_strcmp0( type, "Battery") != 0)
+      continue;
+
+    char full[512];
+
+    snprintf( full, sizeof(full),
+        "/sys/class/power_supply/%s",
+        name
+    );
+
+    add_device( b, full);
   }
 
-  g_variant_unref(paths_v);
-  g_variant_unref(result);
-
-  /* Fallback: no real batteries found → use DisplayDevice */
-  if (b->batteries->len == 0) {
-    g_warning(
-        "battery-plugin: no batteries found, falling back to DisplayDevice");
-    add_device(b, "/org/freedesktop/UPower/devices/DisplayDevice");
-  }
+  g_dir_close( dir);
 }
