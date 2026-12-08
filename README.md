@@ -11,6 +11,7 @@
 <kbd><img src="./assets/waybar_plugin_image.png"/></kbd>
 
 <kbd><img src="./assets/v3.png"/></kbd>
+<kbd><img src="./assets/v3_chagring.png"/></kbd>
 
 
 Animated battery indicator plugin for the XFCE panel and Waybar.
