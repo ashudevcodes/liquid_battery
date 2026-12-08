@@ -1,132 +1,213 @@
-#include "./templats_and_constants.h"
+#include "include/templats_and_constants.h"
 
-gboolean read_property ( const char *base, char *buf, const char *name, size_t sz) {
-  char path[512];
-  snprintf( path, sizeof(path), "%s/%s", base, name);
-  FILE *f = fopen(path, "r");
+#include <errno.h>
+#include <math.h>
+#include <stdio.h>
+#include <string.h>
 
-  if (!f){
-	return FALSE;
-  }
+/* Sysfs battery property parsing and time estimates. */
 
-  gboolean ok = fgets(buf, sz, f) != NULL;
-  fclose(f);
+static gboolean parse_double(const char *text, double *value)
+{
+    if (!text || !value)
+        return FALSE;
 
-  if (!ok) {
-	return FALSE;
-  }
+    const char *start = text;
+    while (g_ascii_isspace(*start))
+        ++start;
 
-  buf[strcspn(buf, "\n")] = 0;
+    errno = 0;
+    char *end = NULL;
+    const double parsed = g_ascii_strtod(start, &end);
 
-  return TRUE;
+    if (end == start || errno == ERANGE || !isfinite(parsed))
+        return FALSE;
+
+    while (g_ascii_isspace(*end))
+        ++end;
+
+    if (*end != '\0')
+        return FALSE;
+
+    *value = parsed;
+    return TRUE;
 }
 
+/* Read one sysfs attribute line. */
+gboolean read_property(const char *base, const char *name, char *buffer,
+                       size_t buffer_size)
+{
+    if (!base || !name || !buffer || buffer_size == 0 || buffer_size > G_MAXINT)
+        return FALSE;
 
-gboolean get_double( char *proxy, const char *name, double *out) {
-  char buf[64];
+    buffer[0] = '\0';
 
-  if (!read_property( proxy, buf, name, sizeof(buf))){
-	return FALSE;
-  }
+    gchar *path = g_build_filename(base, name, NULL);
+    if (!path)
+        return FALSE;
 
-  *out = g_ascii_strtod( buf, NULL );
+    FILE *file = fopen(path, "r");
+    g_free(path);
 
-  return TRUE;
+    if (!file)
+        return FALSE;
+
+    gboolean success = fgets(buffer, (int)buffer_size, file) != NULL;
+
+    if (success)
+    {
+        /* Reject a line that does not fit in the buffer. */
+        const size_t length = strlen(buffer);
+        const gboolean has_line_ending =
+            length > 0 &&
+            (buffer[length - 1] == '\n' || buffer[length - 1] == '\r');
+
+        if (!has_line_ending && !feof(file))
+        {
+            const int next = fgetc(file);
+            if (next != EOF && next != '\n')
+                success = FALSE;
+        }
+    }
+
+    fclose(file);
+
+    if (!success)
+    {
+        buffer[0] = '\0';
+        return FALSE;
+    }
+
+    /* Remove only line-ending characters; preserve the attribute's contents. */
+    size_t length = strlen(buffer);
+    while (length > 0 &&
+           (buffer[length - 1] == '\n' || buffer[length - 1] == '\r'))
+    {
+        buffer[--length] = '\0';
+    }
+
+    return TRUE;
 }
 
+gboolean get_double(const char *path, const char *name, double *out)
+{
+    if (!path || !name || !out)
+        return FALSE;
 
-gboolean get_uint( char *proxy, const char *name, guint *out) {
-  char buf[64];
+    char buffer[64];
+    double value = 0.0;
 
-  if (!read_property( proxy, buf, name, sizeof(buf))){
-	return FALSE;
-  }
+    if (!read_property(path, name, buffer, sizeof(buffer)) ||
+        !parse_double(buffer, &value))
+        return FALSE;
 
-  *out = (guint)g_ascii_strtoull( buf, NULL, 10);
-
-  return TRUE;
+    *out = value;
+    return TRUE;
 }
 
+static gboolean calculate_duration(double remaining, double rate,
+                                   gint64 *seconds_out)
+{
+    if (!seconds_out || !isfinite(remaining) || !isfinite(rate) ||
+        remaining < 0.0 || rate <= 0.0)
+        return FALSE;
 
-gboolean get_int64( char *proxy, const char *name, gint64 *out) {
-  double energy;
-  double power;
+    /* Sysfs energy/power or charge/current ratios are expressed in hours. */
+    const long double seconds =
+        ((long double)remaining / (long double)rate) * 3600.0L;
 
-  if ( g_strcmp0( name, "TimeToEmpty") == 0) {
+    if (!isfinite((double)seconds) || seconds > (long double)G_MAXINT64)
+        return FALSE;
 
-	if ( !get_double( proxy, "energy_now", &energy))
-	  return FALSE;
-
-	if ( !get_double( proxy, "power_now", &power))
-	  return FALSE;
-
-	if (power <= 0)
-	  return FALSE;
-
-	*out = (gint64)( (energy / power) * 3600);
-
-	return TRUE;
-  }
-
-  if ( g_strcmp0( name, "TimeToFull") == 0) {
-
-	double full;
-
-	if ( !get_double( proxy, "energy_now", &energy))
-	  return FALSE;
-
-	if ( !get_double( proxy, "energy_full", &full))
-	  return FALSE;
-
-	if ( !get_double( proxy, "power_now", &power))
-	  return FALSE;
-
-	if (power <= 0)
-	  return FALSE;
-
-	*out = (gint64)( ((full - energy) / power) * 3600);
-
-	return TRUE;
-  }
-
-  return FALSE;
+    *seconds_out = (gint64)seconds;
+    return TRUE;
 }
 
-void free_entry( gpointer p) {
-  BattEntry *e = p;
+static gboolean estimate_time_from_energy(const char *path, gboolean to_full,
+                                          gint64 *seconds_out)
+{
+    double energy_now = 0.0;
+    double rate = 0.0;
 
-  if (e->proxy){
-	g_free( e->proxy);
-  }
+    if (!get_double(path, "energy_now", &energy_now) ||
+        !get_double(path, "power_now", &rate))
+        return FALSE;
+
+    if (to_full)
+    {
+        double energy_full = 0.0;
+        if (!get_double(path, "energy_full", &energy_full))
+            return FALSE;
+
+        return calculate_duration(MAX(energy_full - energy_now, 0.0),
+                                  fabs(rate), seconds_out);
+    }
+
+    return calculate_duration(energy_now, fabs(rate), seconds_out);
 }
 
-#if defined(PLUGIN_IS_XFCE)
+static gboolean estimate_time_from_charge(const char *path, gboolean to_full,
+                                          gint64 *seconds_out)
+{
+    double charge_now = 0.0;
+    double rate = 0.0;
 
-static void on_plugin_free(XfcePanelPlugin *plugin, gpointer data) {
-  Battery *b = data;
+    if (!get_double(path, "charge_now", &charge_now) ||
+        !get_double(path, "current_now", &rate))
+        return FALSE;
 
-  if (b->tick_id) {
-	g_source_remove(b->tick_id);
-	b->tick_id = 0;
-  }
+    if (to_full)
+    {
+        double charge_full = 0.0;
+        if (!get_double(path, "charge_full", &charge_full))
+            return FALSE;
 
-  if (b->batteries) {
-	g_array_free(b->batteries, TRUE);
-	b->batteries = NULL;
-  }
+        return calculate_duration(MAX(charge_full - charge_now, 0.0),
+                                  fabs(rate), seconds_out);
+    }
 
-  if (b->upower) {
-	g_object_unref(b->upower);
-	b->upower = NULL;
-  }
-
-  g_free(b);
+    return calculate_duration(charge_now, fabs(rate), seconds_out);
 }
 
-static void on_size_changed(XfcePanelPlugin *plugin, gint size, gpointer data) {
-  Battery *b = data;
-  int w = (int)(size * 1.6);
-  gtk_widget_set_size_request(b->area, w, size);
+/* Estimate seconds until empty or full. Energy/power is preferred; charge/current
+ * is the fallback. */
+gboolean get_int64(const char *path, const char *name, gint64 *out)
+{
+    if (!path || !name || !out)
+        return FALSE;
+
+    gboolean to_full;
+    if (g_strcmp0(name, "TimeToEmpty") == 0)
+    {
+        to_full = FALSE;
+    }
+    else if (g_strcmp0(name, "TimeToFull") == 0)
+    {
+        to_full = TRUE;
+    }
+    else
+    {
+        return FALSE;
+    }
+
+    gint64 seconds = 0;
+    gboolean available = estimate_time_from_energy(path, to_full, &seconds);
+
+    if (!available)
+        available = estimate_time_from_charge(path, to_full, &seconds);
+
+    if (!available)
+        return FALSE;
+
+    *out = seconds;
+    return TRUE;
 }
 
-#endif
+void free_entry(gpointer data)
+{
+    BattEntry *entry = data;
+    if (!entry)
+        return;
+
+    g_clear_pointer(&entry->path, g_free);
+}
